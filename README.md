@@ -1,5 +1,7 @@
 # Historai
 
+**[Open the hosted app](https://historai-frontend.vercel.app/)**
+
 Historai is an alternate-history simulator: you ask a "what if" question, an LLM generates the historical actors involved, each actor answers in character over a number of turns, and the app writes a report with a narrative, actor summaries, a turn-by-turn timeline and, when the model returns enough territory data, a world map of who controls what. It is a FastAPI backend that calls Groq (Llama 3.3 70B) with Google Gemini as a fallback, and a Next.js frontend that shows the simulation live as it runs.
 
 ![Historai home page: a question box with the placeholder "What if the Ottoman Empire had not entered World War I?", a turns slider set to 1, a Simulate button and example question categories](docs/img/historai-home.jpg)
