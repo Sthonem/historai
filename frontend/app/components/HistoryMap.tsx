@@ -1,10 +1,10 @@
 'use client'
 
-import { ComposableMap, Geographies, Geography } from 'react-simple-maps'
+import { useEffect, useState } from 'react'
 
 import type { MapData } from '../lib/types'
 
-const GEO_URL = 'https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json'
+type CountryPath = { name: string; path: string }
 
 const COLOR_MAP: Record<string, string> = {
   red: '#ef4444',
@@ -56,66 +56,52 @@ interface Props {
 }
 
 export default function HistoryMap({ mapData }: Props) {
-  const countryColorMap: Record<string, string> = {}
+  const [countries, setCountries] = useState<CountryPath[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const countryColors = new Map<string, string>()
 
-  mapData.factions.forEach((faction) => {
-    const color = COLOR_MAP[faction.color] || '#52525b'
-    faction.countries.forEach((country) => {
-      countryColorMap[normalizeName(country)] = color
-    })
-  })
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch('/data/country-paths.json', { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error('Could not load country boundaries')
+        return response.json() as Promise<CountryPath[]>
+      })
+      .then(setCountries)
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true)
+      })
+    return () => controller.abort()
+  }, [])
 
-  const getColor = (geoName: string) => {
-    return countryColorMap[normalizeName(geoName)] || '#27272a'
+  for (const faction of mapData.factions) {
+    for (const country of faction.countries) {
+      countryColors.set(normalizeName(country), COLOR_MAP[faction.color] ?? '#6d6357')
+    }
   }
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-2xl overflow-hidden border border-zinc-900 bg-zinc-950 max-h-[min(50vh,340px)] sm:max-h-none overflow-x-auto">
-        <ComposableMap
-          projectionConfig={{ scale: 120 }}
-          style={{ width: '100%', height: 'auto', minWidth: 280 }}
-        >
-          <Geographies geography={GEO_URL}>
-            {({ geographies }) =>
-              geographies.map((geo) => (
-                <Geography
-                  key={geo.rsmKey}
-                  geography={geo}
-                  fill={getColor(geo.properties.name)}
-                  stroke="#18181b"
-                  strokeWidth={0.5}
-                  style={{
-                    default: { outline: 'none' },
-                    hover: { outline: 'none', opacity: 0.8 },
-                    pressed: { outline: 'none' },
-                  }}
-                />
-              ))
-            }
-          </Geographies>
-        </ComposableMap>
-      </div>
-
-      <div className="flex flex-wrap gap-3">
-        {mapData.factions.map((faction) => (
-          <div key={faction.name} className="flex items-center gap-2">
-            <div
-              className="w-3 h-3 rounded-full shrink-0"
-              style={{ backgroundColor: COLOR_MAP[faction.color] || '#52525b' }}
-            />
-            <span className="text-zinc-400 text-xs">{faction.name}</span>
-          </div>
-        ))}
-        <div className="flex items-center gap-2">
-          <div className="w-3 h-3 rounded-full bg-zinc-800 shrink-0" />
-          <span className="text-zinc-600 text-xs">Neutral / Unaffected</span>
-        </div>
-      </div>
-
-      {mapData.year && (
-        <p className="text-zinc-600 text-xs">Approximate year: {mapData.year}</p>
-      )}
-    </div>
+    <figure className="territory-map">
+      {failed ? <p role="status">Country boundaries could not load.</p> : countries ? (
+        <svg viewBox="0 0 800 400" role="img" aria-label="Fictional territorial control on a modern world map">
+          {countries.map(({ name, path }, index) => (
+            <path key={`${name}-${index}`} d={path} fill={countryColors.get(normalizeName(name)) ?? '#d9d0bf'} stroke="#fffaf0" strokeWidth={0.5}>
+              <title>{name}</title>
+            </path>
+          ))}
+        </svg>
+      ) : <p role="status">Loading country boundaries…</p>}
+      <figcaption>
+        {mapData.year && <p>Approximate year {mapData.year}</p>}
+        <ul>
+          {mapData.factions.map((faction) => (
+            <li key={faction.name}>
+              <span aria-hidden="true" style={{ background: COLOR_MAP[faction.color] ?? '#6d6357' }} />
+              {faction.name}
+            </li>
+          ))}
+        </ul>
+      </figcaption>
+    </figure>
   )
 }

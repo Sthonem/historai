@@ -1,7 +1,7 @@
 """Thread-safe per-simulation event bus for streaming progress over SSE.
 
-The simulation runs in a worker thread (FastAPI BackgroundTasks invoke sync
-functions in a threadpool). The SSE generator runs on the main asyncio loop.
+The simulation runs in a worker thread. The SSE generator runs on the
+main asyncio loop.
 We bridge the two with ``loop.call_soon_threadsafe``.
 """
 
@@ -26,15 +26,14 @@ class EventBus:
         self._subscribers: list[asyncio.Queue[Event | object]] = []
         self._closed = False
 
-    def snapshot(self) -> list[Event]:
-        return list(self._history)
-
-    def is_closed(self) -> bool:
-        return self._closed
-
     def subscribe(self) -> asyncio.Queue[Event | object]:
         queue: asyncio.Queue[Event | object] = asyncio.Queue()
-        self._subscribers.append(queue)
+        for event in self._history:
+            queue.put_nowait(event)
+        if self._closed:
+            queue.put_nowait(_Sentinel)
+        else:
+            self._subscribers.append(queue)
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue[Event | object]) -> None:

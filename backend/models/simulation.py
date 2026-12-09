@@ -1,19 +1,27 @@
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from models.actor import Actor, ActorCard
 
 
 class SimulationRequest(BaseModel):
-    question: str
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)]
     turns: int = Field(default=6, ge=1, le=20)
 
 
 class ActorsConfirmRequest(BaseModel):
     simulation_id: str
-    actors: list[Actor]
+    actors: list[Actor] = Field(min_length=1, max_length=12)
     turns: int = Field(default=6, ge=1, le=20)
+
+    @field_validator("actors")
+    @classmethod
+    def validate_cast(cls, actors: list[Actor]) -> list[Actor]:
+        names = [actor.name.strip().casefold() for actor in actors]
+        if not all(names) or len(set(names)) != len(names):
+            raise ValueError("Actor names must be unique and non-empty")
+        return actors
 
 
 class SimulationInitResponse(BaseModel):

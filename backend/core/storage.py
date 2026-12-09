@@ -24,7 +24,7 @@ class Storage(Protocol):
 
     def get(self, simulation_id: str) -> Optional[SimulationRecord]: ...
 
-    def update_actors(self, simulation_id: str, actors: list[dict], turns: int) -> None: ...
+    def start(self, simulation_id: str, actors: list[dict], turns: int) -> bool: ...
 
     def set_status(self, simulation_id: str, status: str, *, error: Optional[str] = None) -> None: ...
 
@@ -68,14 +68,13 @@ class InMemoryStorage:
             record = self._data.get(simulation_id)
             return dict(record) if record else None
 
-    def update_actors(self, simulation_id: str, actors: list[dict], turns: int) -> None:
+    def start(self, simulation_id: str, actors: list[dict], turns: int) -> bool:
         with self._lock:
             record = self._data.get(simulation_id)
-            if record is None:
-                return
-            record["actors"] = actors
-            record["turns"] = turns
-            record["updated_at"] = self._now()
+            if record is None or record["status"] != "pending":
+                return False
+            record.update(actors=actors, turns=turns, status="running", updated_at=self._now())
+            return True
 
     def set_status(self, simulation_id: str, status: str, *, error: Optional[str] = None) -> None:
         with self._lock:
@@ -146,10 +145,15 @@ class SupabaseStorage:
         rows = response.data or []
         return rows[0] if rows else None
 
-    def update_actors(self, simulation_id: str, actors: list[dict], turns: int) -> None:
-        self._client.table(self.TABLE).update(
-            {"actors": actors, "turns": turns}
-        ).eq("id", simulation_id).execute()
+    def start(self, simulation_id: str, actors: list[dict], turns: int) -> bool:
+        response = (
+            self._client.table(self.TABLE)
+            .update({"actors": actors, "turns": turns, "status": "running"})
+            .eq("id", simulation_id)
+            .eq("status", "pending")
+            .execute()
+        )
+        return bool(response.data)
 
     def set_status(self, simulation_id: str, status: str, *, error: Optional[str] = None) -> None:
         payload: dict[str, Any] = {"status": status}
