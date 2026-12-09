@@ -43,6 +43,12 @@ With no configured model provider, the API reports that Live AI is unavailable. 
 
 Run the backend tests with `python -m unittest discover -v -s tests` from the backend directory. Interactive API docs are at [http://localhost:8000/docs](http://localhost:8000/docs).
 
+## Deploy on Vercel
+
+- **Web app:** Select `frontend` as the Root Directory and Next.js as the framework. A deployment without an API URL can run all guided scenarios.
+- **API:** Use a separate project rooted at `backend`. The FastAPI preset loads `main.py` and serves its routes directly. Check `/` and `/simulate/capabilities` on the deployed URL.
+- **Live AI:** Set `NEXT_PUBLIC_API_URL` on the web app and allow the web app's origin with `CORS_ALLOWED_ORIGINS` on the API. Vercel Functions need shared persistence such as Supabase for requests on different instances. A persistent single-worker API is preferred when live progress needs to survive browser reconnects reliably.
+
 ## Credits
 
 [Military map of Europe in 1914](https://commons.wikimedia.org/wiki/File:Military_map_of_Europe_in_1914.jpg), public domain. Country boundaries are derived from [Natural Earth via World Atlas](https://github.com/topojson/world-atlas). Historical scenario sources are linked inside the app.
