@@ -9,8 +9,10 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-GROQ_MODEL = os.getenv("GROQ_MODEL") or "qwen/qwen3.8-27b"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+RETIRED_GROQ_MODELS = {"llama-3.3-70b-versatile", "qwen/qwen3.6-27b"}
+RETIRED_GEMINI_MODELS = {"gemini-2.0-flash", "gemini-2.0-flash-001", "gemini-2.0-flash-lite"}
 TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.7"))
 MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "800"))
 PROVIDER_TIMEOUT_SECONDS = 20
@@ -22,6 +24,13 @@ class LLMError(RuntimeError):
 
 class LLMUnavailable(LLMError):
     """No live provider is configured."""
+
+
+def _model_id(variable: str, default_model: str, retired_models: set[str]) -> str:
+    configured = os.getenv(variable, "").strip().removeprefix("models/")
+    if not configured or configured in retired_models:
+        return default_model
+    return configured
 
 
 def _configured_key(environment_variable: str, placeholder: str) -> str:
@@ -67,7 +76,7 @@ def _status_code(error: Exception):
 
 def _llm_call_groq(api_key: str, prompt: str, system: str, max_tokens: int) -> str | None:
     response = _groq_client(api_key).chat.completions.create(
-        model=GROQ_MODEL,
+        model=_model_id("GROQ_MODEL", DEFAULT_GROQ_MODEL, RETIRED_GROQ_MODELS),
         messages=[
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
@@ -80,7 +89,7 @@ def _llm_call_groq(api_key: str, prompt: str, system: str, max_tokens: int) -> s
 
 def _llm_call_gemini(api_key: str, prompt: str, system: str, max_tokens: int) -> str | None:
     response = _gemini_client(api_key).models.generate_content(
-        model=GEMINI_MODEL,
+        model=_model_id("GEMINI_MODEL", DEFAULT_GEMINI_MODEL, RETIRED_GEMINI_MODELS),
         contents=prompt,
         config={
             "system_instruction": system,

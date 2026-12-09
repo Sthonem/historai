@@ -55,11 +55,17 @@ def init_simulation(request: SimulationRequest) -> SimulationInitResponse:
             detail="The AI provider could not build a cast for this scenario. Try again or choose a curated scenario.",
         ) from exc
 
-    simulation_id = storage.create(
-        question=request.question,
-        turns=request.turns,
-        actors=actors,
-    )
+    try:
+        simulation_id = storage.create(
+            question=request.question,
+            turns=request.turns,
+            actors=actors,
+        )
+    except Exception as exc:
+        logger.exception("Could not store the simulation")
+        raise HTTPException(
+            status_code=503, detail="Simulation storage is unavailable. Please try again."
+        ) from exc
     return SimulationInitResponse(simulation_id=simulation_id, actors=actors)
 
 
