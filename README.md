@@ -2,7 +2,7 @@
 
 **[Open the hosted app](https://historai-frontend.vercel.app/)**
 
-Historai is an alternate-history simulator: you ask a "what if" question, an LLM generates the historical actors involved, each actor answers in character over a number of turns, and the app writes a report with a narrative, actor summaries, a turn-by-turn timeline and, when the model returns enough territory data, a world map of who controls what. It is a FastAPI backend that calls Groq (Llama 3.3 70B) with Google Gemini as a fallback, and a Next.js frontend that shows the simulation live as it runs.
+Historai is an alternate-history simulator: you ask a "what if" question, an LLM generates the historical actors involved, each actor answers in character over a number of turns, and the app writes a report with a narrative, actor summaries, a turn-by-turn timeline and, when the model returns enough territory data, a world map of who controls what. It is a FastAPI backend that calls Groq (Qwen 3.8 27B) with Google Gemini as a fallback, and a Next.js frontend that shows the simulation live as it runs.
 
 ![Historai home page: a question box with the placeholder "What if the Ottoman Empire had not entered World War I?", a turns slider set to 1, a Simulate button and example question categories](docs/img/historai-home.jpg)
 
@@ -24,8 +24,8 @@ The report page shows the map (world-atlas 110m country shapes, loaded from the 
 
 All calls go through `backend/core/llm.py`:
 
-- Groq is called first with `GROQ_MODEL` (default `llama-3.3-70b-versatile`). On a rate-limit error it waits 5 seconds and retries once.
-- If Groq still fails, for any reason, the same prompt goes to Gemini with `GEMINI_MODEL` (default `gemini-2.0-flash`), with one 10-second retry on rate limits.
+- Groq is called first when configured, with `GROQ_MODEL` defaulting to `qwen/qwen3.8-27b`.
+- Gemini is used when configured and Groq is unavailable or returns no usable response. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Each provider retries once after a rate limit.
 - If both fail, `llm_call` raises `LLMError`. A failed actor decision is recorded as a placeholder line and the turn continues, and a failed actor-summary call leaves "(Summary unavailable.)" on the cards. A failure while generating actors, the narrative or the map data ends that request with an error.
 
 Each call sets its own output limit: 900 tokens for actor generation, 220 per actor decision, 700 for the narrative, 1200 for the actor summaries and 500 for the map data.
@@ -41,7 +41,7 @@ Each call sets its own output limit: 900 tokens for actor generation, 220 per ac
 
 - Python 3.11 or newer
 - Node.js 20.9 or newer (required by Next.js 16)
-- A Groq API key ([console.groq.com](https://console.groq.com)) and a Gemini API key ([aistudio.google.com](https://aistudio.google.com)). The backend does not start unless both `GROQ_API_KEY` and `GEMINI_API_KEY` are set, because both clients are created at import time.
+- A Groq API key ([console.groq.com](https://console.groq.com)) or a Gemini API key ([aistudio.google.com](https://aistudio.google.com)).
 
 ### Backend (port 8000)
 
@@ -73,10 +73,10 @@ Backend (`backend/.env`):
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `GROQ_API_KEY` | none | Required. Groq API key. |
-| `GEMINI_API_KEY` | none | Required. Gemini API key, used for the fallback. |
-| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model id. |
-| `GEMINI_MODEL` | `gemini-2.0-flash` | Gemini model id. |
+| `GROQ_API_KEY` | none | Optional if Gemini is configured. |
+| `GEMINI_API_KEY` | none | Optional if Groq is configured. |
+| `GROQ_MODEL` | `qwen/qwen3.8-27b` | Groq model id. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model id. |
 | `LLM_TEMPERATURE` | `0.7` | Sampling temperature for Groq calls. |
 | `LLM_MAX_TOKENS` | `800` | Output limit for calls that do not set their own. Every current call sets its own (see above). |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins. |
@@ -110,7 +110,7 @@ The UI slider allows up to 12 turns; the API accepts up to 20.
 The backend includes two deployment setups. Neither is required for local use.
 
 - `backend/Dockerfile` (Python 3.12) runs `uvicorn main:app` on `$PORT`, default 8000, so it fits hosts that inject a port, such as Railway, Render, Fly.io or Cloud Run.
-- `backend/api/index.py` and `backend/vercel.json` run the FastAPI app as a Vercel Python function with `maxDuration` set to 300 seconds. On Vercel the simulation runs inside the streaming request, so the whole run has to finish within the plan's function time limit, and Supabase is required because process memory does not persist between invocations.
+- `backend/vercel.json` uses Vercel’s FastAPI preset to serve `backend/main.py` with `maxDuration` set to 300 seconds. On Vercel the simulation runs inside the streaming request, so the whole run has to finish within the plan's function time limit, and Supabase is required because process memory does not persist between invocations.
 
 The frontend is a standard Next.js app; set `NEXT_PUBLIC_API_URL` to the backend URL and add the frontend's origin to the backend's `CORS_ALLOWED_ORIGINS`.
 

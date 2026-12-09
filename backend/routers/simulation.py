@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.events import SENTINEL, EventBus
+from core.llm import live_available
 from core.report import generate_report
 from core.simulation import run_simulation
 from core.storage import storage
@@ -42,17 +43,27 @@ def _lock_for(simulation_id: str) -> asyncio.Lock:
 
 @router.post("/init", response_model=SimulationInitResponse)
 def init_simulation(request: SimulationRequest) -> SimulationInitResponse:
+    if not live_available():
+        raise HTTPException(status_code=503, detail="Live simulation has no configured AI provider.")
     try:
         actors = generate_actors(request.question)
     except Exception as exc:
-        logger.exception("Failed to generate actors")
-        raise HTTPException(status_code=502, detail=f"Failed to generate actors: {exc}") from exc
+        logger.warning("Could not generate actors (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=502, detail="The AI provider could not generate the cast. Please try again."
+        ) from exc
 
-    simulation_id = storage.create(
-        question=request.question,
-        turns=request.turns,
-        actors=actors,
-    )
+    try:
+        simulation_id = storage.create(
+            question=request.question,
+            turns=request.turns,
+            actors=actors,
+        )
+    except Exception as exc:
+        logger.exception("Could not store the simulation")
+        raise HTTPException(
+            status_code=503, detail="Simulation storage is unavailable. Please try again."
+        ) from exc
     return SimulationInitResponse(simulation_id=simulation_id, actors=actors)
 
 
