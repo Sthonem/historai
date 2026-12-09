@@ -1,5 +1,7 @@
 # Historai
 
+**[Open the hosted app](https://historai-frontend.vercel.app/)**
+
 Historai is an alternate-history simulator. Start from a documented historical turning point, change one decision, and follow a fictional timeline of what could happen next.
 
 ## Try a guided scenario
