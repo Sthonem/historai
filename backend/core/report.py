@@ -3,7 +3,10 @@ import logging
 from json import JSONDecodeError
 from typing import Any
 
-from core.llm import llm_call
+from pydantic import ValidationError
+
+from core.llm import LLMError, llm_call
+from models.simulation import MapData
 
 logger = logging.getLogger(__name__)
 
@@ -50,18 +53,19 @@ Format:
   "year": "approximate year"
 }}
 
-Rules: modern country names only, 5-8 countries per major faction, max 6 factions.
+Only include countries supported by the simulated outcome, with no overlaps between factions.
+Return an empty factions array if a credible country-level map is not possible.
 Return ONLY valid JSON, no markdown, no explanation."""
-    response = llm_call(
-        prompt,
-        system="You are a historical cartographer. Return only valid JSON with modern country names.",
-        max_tokens=MAP_MAX_TOKENS,
-    )
     try:
-        return _extract_json_object(response)
-    except JSONDecodeError as exc:
-        logger.warning("Map data JSON parse failed: %s", exc)
-        return {"factions": [], "year": None}
+        response = llm_call(
+            prompt,
+            system="You are a historical cartographer. Return only valid JSON with modern country names.",
+            max_tokens=MAP_MAX_TOKENS,
+        )
+        return MapData.model_validate(_extract_json_object(response)).model_dump()
+    except (LLMError, JSONDecodeError, ValidationError) as exc:
+        logger.warning("Map is unavailable (%s)", type(exc).__name__)
+        return MapData().model_dump()
 
 
 def _build_turn_summary(turns: list[dict]) -> str:
@@ -148,11 +152,13 @@ The simulation ran for {len(turns)} turns. What happened:
 {turns_summary}
 
 Write a compelling 3-4 paragraph narrative answering:
-1. What would most likely have happened in this alternate timeline?
-2. What were the key turning points?
-3. How would history have been different?
+1. What happened in this simulated branch?
+2. Which decisions were the key turning points?
+3. Which assumptions and uncertainties could lead to a different outcome?
 
-Write in a confident, engaging historical style."""
+Write in an engaging historical style. Keep established historical context
+separate from fictional developments. Treat the simulation as one plausible
+interpretation, and avoid claiming it predicts the past."""
 
     narrative = llm_call(
         narrative_prompt,
@@ -165,7 +171,7 @@ Write in a confident, engaging historical style."""
         for entry in _generate_actor_cards_bulk(actors, turns):
             bulk_summaries[entry["name"]] = entry["summary"]
     except Exception as exc:
-        logger.warning("Bulk actor cards failed, falling back to placeholders: %s", exc)
+        logger.warning("Actor summaries are unavailable (%s)", type(exc).__name__)
 
     actor_cards: list[dict[str, Any]] = []
     for actor in actors:

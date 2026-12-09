@@ -26,31 +26,33 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/simulate", tags=["simulation"])
 
-# Process-local registry of live event buses per simulation. On serverless
-# (Vercel) these only live for the duration of the SSE response that owns them;
-# on long-running hosts they persist across the whole simulation lifetime.
+# One worker and replayable event bus per active simulation in this process.
 _active_buses: dict[str, EventBus] = {}
-_active_locks: dict[str, asyncio.Lock] = {}
+_workers: set[asyncio.Task[None]] = set()
+_LIVE_UNAVAILABLE = "Live simulations are unavailable. Try one of the curated scenarios."
+_SIMULATION_FAILED = "The simulation could not finish. Start a new run or try a curated scenario."
 
 
-def _lock_for(simulation_id: str) -> asyncio.Lock:
-    lock = _active_locks.get(simulation_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _active_locks[simulation_id] = lock
-    return lock
+@router.get("/capabilities")
+def get_capabilities() -> dict[str, bool]:
+    return {"live_available": live_available()}
+
+
+def _require_live_provider() -> None:
+    if not live_available():
+        raise HTTPException(status_code=503, detail=_LIVE_UNAVAILABLE)
 
 
 @router.post("/init", response_model=SimulationInitResponse)
 def init_simulation(request: SimulationRequest) -> SimulationInitResponse:
-    if not live_available():
-        raise HTTPException(status_code=503, detail="Live simulation has no configured AI provider.")
+    _require_live_provider()
     try:
         actors = generate_actors(request.question)
     except Exception as exc:
         logger.warning("Could not generate actors (%s)", type(exc).__name__)
         raise HTTPException(
-            status_code=502, detail="The AI provider could not generate the cast. Please try again."
+            status_code=502,
+            detail="The AI provider could not build a cast for this scenario. Try again or choose a curated scenario.",
         ) from exc
 
     try:
@@ -69,24 +71,21 @@ def init_simulation(request: SimulationRequest) -> SimulationInitResponse:
 
 @router.post("/run")
 def run(request: ActorsConfirmRequest) -> dict[str, Any]:
-    """Confirm actors and mark the simulation ready. The actual run is driven
-    by the SSE ``/stream`` endpoint so we work on serverless hosts too."""
-    sim = storage.get(request.simulation_id)
-    if not sim:
-        raise HTTPException(status_code=404, detail="Simulation not found")
-
+    """Confirm actors and mark the simulation ready for its progress stream."""
+    _require_live_provider()
     actors = [actor.model_dump() for actor in request.actors]
-    storage.update_actors(request.simulation_id, actors, request.turns)
-    storage.set_status(request.simulation_id, "running")
+    if not storage.start(request.simulation_id, actors, request.turns):
+        sim = storage.get(request.simulation_id)
+        if not sim:
+            raise HTTPException(status_code=404, detail="Simulation not found")
+        if sim["status"] != "running" or sim["actors"] != actors or sim["turns"] != request.turns:
+            raise HTTPException(status_code=409, detail="This simulation has already started.")
 
     return {"status": "running", "simulation_id": request.simulation_id}
 
 
-async def _simulate_worker(simulation_id: str) -> None:
-    sim = storage.get(simulation_id)
-    bus = _active_buses.get(simulation_id)
-    if sim is None or bus is None:
-        return
+async def _simulate_worker(sim: dict[str, Any], bus: EventBus) -> None:
+    simulation_id = sim["id"]
     try:
         result = await asyncio.to_thread(
             run_simulation,
@@ -97,14 +96,24 @@ async def _simulate_worker(simulation_id: str) -> None:
         )
         bus.publish({"type": "report_generating"})
         report = await asyncio.to_thread(generate_report, result)
-        storage.set_result_and_report(simulation_id, result=result, report=report)
+        await asyncio.to_thread(
+            storage.set_result_and_report, simulation_id, result=result, report=report
+        )
         bus.publish({"type": "done", "simulation_id": simulation_id})
     except Exception as exc:
-        logger.exception("Simulation %s failed", simulation_id)
-        storage.set_status(simulation_id, "error", error=str(exc))
-        bus.publish({"type": "error", "error": str(exc)})
+        logger.warning("Simulation %s failed (%s)", simulation_id, type(exc).__name__)
+        try:
+            await asyncio.to_thread(
+                storage.set_status, simulation_id, "error", error=_SIMULATION_FAILED
+            )
+        except Exception as storage_error:
+            logger.warning(
+                "Could not save simulation failure (%s)", type(storage_error).__name__
+            )
+        bus.publish({"type": "error", "error": _SIMULATION_FAILED})
     finally:
         bus.close()
+        _active_buses.pop(simulation_id, None)
 
 
 @router.get("/status/{simulation_id}", response_model=SimulationStatusResponse)
@@ -115,7 +124,7 @@ def get_status(simulation_id: str) -> SimulationStatusResponse:
     return SimulationStatusResponse(
         status=sim["status"],
         actors=sim.get("actors", []) or [],
-        error=sim.get("error"),
+        error=_SIMULATION_FAILED if sim["status"] == "error" else None,
         turns=sim.get("turns"),
     )
 
@@ -132,7 +141,7 @@ def list_simulations(limit: int = 50) -> SimulationListResponse:
             turns=r.get("turns") or 0,
             created_at=r.get("created_at"),
             updated_at=r.get("updated_at"),
-            error=r.get("error"),
+            error=_SIMULATION_FAILED if r["status"] == "error" else None,
         )
         for r in records
     ]
@@ -141,18 +150,13 @@ def list_simulations(limit: int = 50) -> SimulationListResponse:
 
 @router.get("/stream/{simulation_id}")
 async def stream_simulation(simulation_id: str, request: Request) -> StreamingResponse:
-    """Server-Sent Events stream that drives the simulation.
-
-    If the simulation hasn't been started yet (no bus in this process), the
-    handler kicks it off inline. This makes it work on serverless hosts where
-    BackgroundTasks die with the response.
-    """
+    """Start or follow the simulation worker in the current server process."""
     sim = storage.get(simulation_id)
     if not sim:
         raise HTTPException(status_code=404, detail="Simulation not found")
 
     if sim["status"] == "error":
-        raise HTTPException(status_code=500, detail=sim.get("error") or "Simulation failed")
+        raise HTTPException(status_code=500, detail=_SIMULATION_FAILED)
 
     if sim["status"] not in ("running", "done"):
         raise HTTPException(
@@ -160,50 +164,34 @@ async def stream_simulation(simulation_id: str, request: Request) -> StreamingRe
             detail=f"Simulation not ready to stream (status: {sim['status']})",
         )
 
-    lock = _lock_for(simulation_id)
-    async with lock:
-        bus = _active_buses.get(simulation_id)
-        if bus is None and sim["status"] == "running":
-            bus = EventBus(asyncio.get_running_loop())
-            _active_buses[simulation_id] = bus
-            asyncio.create_task(_simulate_worker(simulation_id))
-        elif bus is None and sim["status"] == "done":
-            raise HTTPException(
-                status_code=410,
-                detail="Stream closed; fetch /report instead",
-            )
-
-    assert bus is not None
+    bus = _active_buses.get(simulation_id)
+    if bus is None:
+        if sim["status"] == "done":
+            raise HTTPException(status_code=410, detail="Stream closed; fetch /report instead")
+        _require_live_provider()
+        bus = EventBus(asyncio.get_running_loop())
+        _active_buses[simulation_id] = bus
+        worker = asyncio.create_task(_simulate_worker(sim, bus))
+        _workers.add(worker)
+        worker.add_done_callback(_workers.discard)
 
     async def event_generator() -> AsyncIterator[bytes]:
-        replayed_done = False
-        for event in bus.snapshot():
-            yield _sse_frame(event)
-            if event.get("type") in ("done", "error"):
-                replayed_done = True
-        if replayed_done or bus.is_closed():
-            _cleanup(simulation_id)
-            return
-
         queue = bus.subscribe()
         try:
-            while True:
-                if await request.is_disconnected():
-                    break
+            while not await request.is_disconnected():
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield b": keepalive\n\n"
                     continue
                 if event is SENTINEL:
-                    break
-                yield _sse_frame(event)  # type: ignore[arg-type]
-                if isinstance(event, dict) and event.get("type") in ("done", "error"):
-                    break
+                    return
+                if isinstance(event, dict):
+                    yield _sse_frame(event)
+                    if event.get("type") in ("done", "error"):
+                        return
         finally:
             bus.unsubscribe(queue)
-            if bus.is_closed():
-                _cleanup(simulation_id)
 
     return StreamingResponse(
         event_generator(),
@@ -213,11 +201,6 @@ async def stream_simulation(simulation_id: str, request: Request) -> StreamingRe
             "X-Accel-Buffering": "no",
         },
     )
-
-
-def _cleanup(simulation_id: str) -> None:
-    _active_buses.pop(simulation_id, None)
-    _active_locks.pop(simulation_id, None)
 
 
 def _sse_frame(event: dict[str, Any]) -> bytes:
@@ -232,7 +215,7 @@ def get_report(simulation_id: str) -> ReportResponse:
     if not sim:
         raise HTTPException(status_code=404, detail="Simulation not found")
     if sim["status"] == "error":
-        raise HTTPException(status_code=500, detail=sim.get("error") or "Simulation failed")
+        raise HTTPException(status_code=500, detail=_SIMULATION_FAILED)
     if sim["status"] != "done":
         raise HTTPException(
             status_code=425, detail=f"Simulation not ready yet (status: {sim['status']})"

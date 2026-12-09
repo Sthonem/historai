@@ -1,10 +1,7 @@
 import json
-import logging
 from json import JSONDecodeError
 
-from core.llm import llm_call
-
-logger = logging.getLogger(__name__)
+from core.llm import LLMError, llm_call
 
 
 def _extract_json_array(text: str) -> list[dict]:
@@ -25,7 +22,9 @@ You are a historical analysis expert.
 
 Given this what-if historical question: "{question}"
 
-Generate 6-8 key historical actors who would be most relevant to this scenario.
+Identify the point of divergence and its time and place. Generate 6-8 distinct
+historical actors or institutions relevant to that setting. Avoid anachronisms
+and invented people presented as historical figures.
 For each actor provide:
 - name: their real historical name
 - role: their position/title at the time
@@ -49,26 +48,37 @@ Example format:
     response = llm_call(
         prompt,
         system="You are a historical analysis expert. Always respond with valid JSON only.",
-        max_tokens=900,
+        max_tokens=1_300,
     )
 
     actors = _extract_json_array(response)
 
+    if not isinstance(actors, list):
+        raise LLMError("The provider did not return an actor list.")
+
     normalized: list[dict] = []
+    names: set[str] = set()
     for actor in actors:
-        if not isinstance(actor, dict):
+        if not isinstance(actor, dict) or not isinstance(actor.get("name"), str):
             continue
+        name = actor["name"].strip()
+        name_key = name.casefold()
+        if not name or name_key in names:
+            continue
+        names.add(name_key)
         try:
             influence = int(actor.get("influence", 5))
         except (TypeError, ValueError):
             influence = 5
         normalized.append(
             {
-                "name": str(actor.get("name", "Unknown")),
+                "name": name,
                 "role": str(actor.get("role", "Unknown")),
                 "motivation": str(actor.get("motivation", "")),
                 "influence": max(1, min(10, influence)),
                 "faction": str(actor.get("faction", "Unaligned")),
             }
         )
-    return normalized
+    if len(normalized) < 2:
+        raise LLMError("The provider did not return enough distinct actors.")
+    return normalized[:8]
